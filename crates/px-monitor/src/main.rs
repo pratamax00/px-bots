@@ -1,3 +1,5 @@
+mod instabox;
+use instabox::{control_machine, fetch_logs, fetch_machine_summary, Fleet};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -148,6 +150,7 @@ struct App {
     http: ureq::Agent,
     state: Mutex<BotState>,
     pending_budget: Mutex<Option<PendingBudget>>,
+    fleet: Fleet,
 }
 
 impl App {
@@ -155,12 +158,14 @@ impl App {
         let tg = TgClient::new(cfg.tg_token.clone(), cfg.owner_id);
         let http = build_api_agent(20);
         let initial_state: BotState = load_json(&cfg.state_file);
+        let fleet = Fleet::load_from_vault("/home/pratamax/secrets/apps/instabox");
         Arc::new(Self {
             cfg,
             tg,
             http,
             state: Mutex::new(initial_state),
             pending_budget: Mutex::new(None),
+            fleet,
         })
     }
 
@@ -250,6 +255,179 @@ impl App {
         }
     }
 
+    fn ib_summary_badge(&self) -> String {
+        if self.fleet.is_empty() {
+            return "⏸️ Disabled".to_string();
+        }
+        let total = self.fleet.accounts.len();
+        let mut running = 0usize;
+        let mut suspended = 0usize;
+        for i in 0..total {
+            match fetch_machine_summary(&self.http, &self.fleet, i) {
+                Ok(m) => {
+                    if m.state == "running" {
+                        running += 1;
+                    } else {
+                        suspended += 1;
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        hl(&format!("🟢 {running} run · ⏸️ {suspended} susp · {total} total"))
+    }
+
+    fn instabox_fleet_list(&self, notice: Option<&str>) -> (String, Value) {
+        if self.fleet.is_empty() {
+            let card = format!(
+                "**📦 PX-Monitor · InstaBox Fleet** · {}\n\nNo InstaBox accounts found in vault.\n\n_{}_",
+                hl("⏸️ Empty"),
+                stamp_wib()
+            );
+            return (card, kb_back());
+        }
+
+        let mut rows_data = Vec::new();
+        let mut btns = Vec::new();
+
+        for i in 0..self.fleet.accounts.len() {
+            let sum_res = fetch_machine_summary(&self.http, &self.fleet, i);
+            let (status_icon, name, state_desc) = match sum_res {
+                Ok(m) => {
+                    let icon = if m.state == "running" {
+                        if m.ready { "🟢" } else { "🟡" }
+                    } else {
+                        "⏸️"
+                    };
+                    (icon, m.name, format!("{icon} {}", m.state))
+                }
+                Err(_) => ("❌", "error".into(), "❌ err".into()),
+            };
+            let acc = &self.fleet.accounts[i];
+            let short_email = acc.email.split('@').next().unwrap_or(&acc.email);
+            rows_data.push(vec![
+                format!("{status_icon} **{name}**"),
+                format!("`{short_email}`"),
+                state_desc,
+            ]);
+            btns.push(button(&format!("{status_icon} #{}: {name}", i + 1), &format!("cmd:ib_m_{i}"), "primary"));
+        }
+
+        let table = table_markdown(&["Machine", "Account", "State"], &rows_data);
+        let pills = tg_button_row(&[
+            tg_cb_button_styled("🔄 Refresh All", "cmd:instabox", "success"),
+            tg_cb_button_styled("🏠 Dashboard", "cmd:menu", "primary"),
+        ]);
+
+        let mut parts = vec![
+            format!("**📦 PX-Monitor · InstaBox Fleet ({})** · {}", self.fleet.accounts.len(), hl("Multi-VM")),
+            String::new(),
+            pills,
+            String::new(),
+            table,
+        ];
+        if let Some(n) = notice {
+            parts.push(String::new());
+            parts.push(n.to_string());
+        }
+        parts.push(String::new());
+        parts.push(format!("_{}_", stamp_wib()));
+
+        let mut list_rows = match rows(btns) {
+            Value::Array(a) => a,
+            _ => Vec::new(),
+        };
+        list_rows.push(json!([button("🏠 Dashboard", "cmd:menu", "primary")]));
+        (parts.join("\n"), json!({ "inline_keyboard": list_rows }))
+    }
+
+    fn instabox_detail(&self, idx: usize, notice: Option<&str>) -> (String, Value) {
+        let m = match fetch_machine_summary(&self.http, &self.fleet, idx) {
+            Ok(m) => m,
+            Err(e) => return (error_card("InstaBox Machine Error", &e), kb_back()),
+        };
+
+        let status_badge = if m.state == "running" {
+            hl(if m.ready { "🟢 Running · Ready" } else { "🟡 Running · Booting" })
+        } else {
+            hl("⏸️ Suspended")
+        };
+
+        let fields: Vec<(&str, String)> = vec![
+            ("Account", format!("`{}`", m.email)),
+            ("Machine ID", format!("`{}`", m.machine_id)),
+            ("Name", format!("**{}**", m.name)),
+            ("Status", status_badge),
+            ("Hardware", hl(&format!("{} vCPU · {} GB RAM · {} GB /data", m.vcpus, m.mem_gb, m.disk_gb))),
+            ("Activity", format!("`{}`", m.last_activity)),
+            ("Policy", format!("Auto-suspend `{}m` · Max run `{}m` · OOM `{}`", m.auto_suspend_min, m.max_run_min, m.oom_kills)),
+        ];
+
+        let action_btn = if m.state == "running" {
+            button("⏸️ Suspend", &format!("cmd:ib_suspend_{idx}"), "danger")
+        } else {
+            button("▶️ Wake VM", &format!("cmd:ib_start_{idx}"), "success")
+        };
+
+        let kb = json!({
+            "inline_keyboard": [
+                [action_btn, button("📜 View Logs", &format!("cmd:ib_logs_{idx}"), "primary")],
+                [button("🔄 Refresh", &format!("cmd:ib_m_{idx}"), "primary"), button("🔙 Fleet List", "cmd:instabox", "primary")],
+            ]
+        });
+
+        let mut parts = vec![
+            format!("**📦 PX-Monitor · VM #{}: {}**", idx + 1, m.name),
+            String::new(),
+            field_grid(&fields),
+        ];
+        if let Some(n) = notice {
+            parts.push(String::new());
+            parts.push(n.to_string());
+        }
+        parts.push(String::new());
+        parts.push(format!("_{}_", stamp_wib()));
+
+        (parts.join("\n"), kb)
+    }
+
+    fn instabox_view_logs(&self, idx: usize) -> (String, Value) {
+        let name = self.fleet.accounts.get(idx).map(|a| a.email.clone()).unwrap_or_else(|| "VM".into());
+        match fetch_logs(&self.http, &self.fleet, idx) {
+            Ok(logs) => {
+                let card = format!(
+                    "**📜 Console Logs · #{} ({})**\n\n```\n{}\n```\n\n_{}_",
+                    idx + 1,
+                    name,
+                    logs,
+                    stamp_wib()
+                );
+                let kb = json!({
+                    "inline_keyboard": [
+                        [button("🔄 Refresh Logs", &format!("cmd:ib_logs_{idx}"), "primary")],
+                        [button("🔙 Back to VM", &format!("cmd:ib_m_{idx}"), "primary"), button("📦 Fleet List", "cmd:instabox", "primary")],
+                    ]
+                });
+                (card, kb)
+            }
+            Err(e) => (error_card("Fetch Logs Failed", &e), kb_back()),
+        }
+    }
+
+    fn instabox_fleet_control(&self, idx: usize, action: &str) -> (String, Value) {
+        match control_machine(&self.http, &self.fleet, idx, action) {
+            Ok(_) => {
+                let notice = if action == "start" {
+                    "▶️ Wake signal sent. Wait a few seconds and tap Refresh to verify Ready."
+                } else {
+                    "⏸️ Suspend signal sent. VM will pause shortly."
+                };
+                self.instabox_detail(idx, Some(notice))
+            }
+            Err(e) => (error_card("Control Failed", &e), kb_back()),
+        }
+    }
+
     // ── Bot API 10.3+ renderers ─────────────────────────────────────────────
     fn dashboard_text(&self) -> String {
         let ih_summary = if !self.cfg.has_inferhub() {
@@ -287,35 +465,44 @@ impl App {
             }
         };
 
-        let grid = field_grid(&[
+        let mut grid_rows: Vec<(&str, String)> = vec![
             ("InferHub", ih_summary),
             ("Targets", targets_summary),
-            ("Interval", hl(&format!("{}s", self.cfg.poll_seconds))),
-            (
-                "Threshold",
-                format!("`{}`", fmt_usdc(self.cfg.low_balance_usdc)),
-            ),
-        ]);
+        ];
+        if !self.fleet.is_empty() {
+            grid_rows.push(("InstaBox", self.ib_summary_badge()));
+        }
+        grid_rows.push(("Interval", hl(&format!("{}s", self.cfg.poll_seconds))));
+        grid_rows.push((
+            "Threshold",
+            format!("`{}`", fmt_usdc(self.cfg.low_balance_usdc)),
+        ));
+        let grid = field_grid(&grid_rows);
 
-        let pills = tg_button_row(&[
+        let mut pill_btns = vec![
             tg_cb_button_styled("🔄 Check All", "cmd:menu", "success"),
             tg_cb_button_styled("📊 Status", "cmd:status", "primary"),
             tg_cb_button_styled("📈 Usage", "cmd:usage", "primary"),
             tg_cb_button_styled("🌐 Targets", "cmd:targets", "primary"),
-        ]);
+        ];
+        if !self.fleet.is_empty() {
+            pill_btns.push(tg_cb_button_styled("📦 InstaBox", "cmd:instabox", "primary"));
+        }
+        let pills = tg_button_row(&pill_btns);
 
-        let guide = table_markdown(
-            &["Command", "Description"],
-            &[
-                vec!["`/menu`".into(), "Live monitor dashboard".into()],
-                vec!["`/status` · `/check`".into(), "InferHub account & balance".into()],
-                vec!["`/usage` · `/today`".into(), "30-day & today's token usage".into()],
-                vec!["`/breakdown`".into(), "Per-model usage breakdown".into()],
-                vec!["`/budget` · `/setbudget`".into(), "Account-wide min discount".into()],
-                vec!["`/keys`".into(), "Registered API keys".into()],
-                vec!["`/targets`".into(), "Probe global HTTP endpoints".into()],
-            ],
-        );
+        let mut guide_rows = vec![
+            vec!["`/menu`".into(), "Live monitor dashboard".into()],
+            vec!["`/status` · `/check`".into(), "InferHub account & balance".into()],
+            vec!["`/usage` · `/today`".into(), "30-day & today's token usage".into()],
+            vec!["`/breakdown`".into(), "Per-model usage breakdown".into()],
+            vec!["`/budget` · `/setbudget`".into(), "Account-wide min discount".into()],
+            vec!["`/keys`".into(), "Registered API keys".into()],
+            vec!["`/targets`".into(), "Probe global HTTP endpoints".into()],
+        ];
+        if !self.fleet.is_empty() {
+            guide_rows.push(vec!["`/instabox`".into(), "InstaBox fleet status, logs & power".into()]);
+        }
+        let guide = table_markdown(&["Command", "Description"], &guide_rows);
 
         [
             format!("**📡 PX-Monitor** · {}", hl(&format!("v{VERSION}"))),
@@ -802,7 +989,7 @@ impl App {
             }
             Err(e) => {
                 self.tg
-                    .present(msg_id, &error_card("Budget Fetch Failed", &e), Some(kb_main()));
+                    .present(msg_id, &error_card("Budget Fetch Failed", &e), Some(kb_main(!self.fleet.is_empty())));
             }
         }
     }
@@ -937,15 +1124,17 @@ fn error_card(title: &str, err: &str) -> String {
 }
 
 // ── keyboards ───────────────────────────────────────────────────────────────
-fn kb_main() -> Value {
-    json!({
-        "inline_keyboard": rows(vec![
-            button("📅 Today", "cmd:today", "primary"),
-            button("📋 Breakdown", "cmd:breakdown", "primary"),
-            button("💰 Budget", "cmd:budget", "primary"),
-            button("🔑 Keys", "cmd:keys", "primary"),
-        ])
-    })
+fn kb_main(has_instabox: bool) -> Value {
+    let mut btns = vec![
+        button("📅 Today", "cmd:today", "primary"),
+        button("📋 Breakdown", "cmd:breakdown", "primary"),
+        button("💰 Budget", "cmd:budget", "primary"),
+        button("🔑 Keys", "cmd:keys", "primary"),
+    ];
+    if has_instabox {
+        btns.push(button("📦 InstaBox", "cmd:instabox", "primary"));
+    }
+    json!({ "inline_keyboard": rows(btns) })
 }
 
 fn kb_back() -> Value {
@@ -978,7 +1167,7 @@ fn kb_confirm(pct: &str) -> Value {
 fn run_action(app: &Arc<App>, action: &str, msg_id: Option<i64>) {
     match action {
         "menu" | "start" | "help" => {
-            app.tg.present(msg_id, &app.dashboard_text(), Some(kb_main()));
+            app.tg.present(msg_id, &app.dashboard_text(), Some(kb_main(!app.fleet.is_empty())));
         }
         "status" | "check" => match app.status_text() {
             Ok(txt) => {
@@ -986,7 +1175,7 @@ fn run_action(app: &Arc<App>, action: &str, msg_id: Option<i64>) {
             }
             Err(e) => {
                 app.tg
-                    .present(msg_id, &error_card("Status Failed", &e), Some(kb_main()));
+                    .present(msg_id, &error_card("Status Failed", &e), Some(kb_main(!app.fleet.is_empty())));
             }
         },
         "usage" => match app.usage_text() {
@@ -995,7 +1184,7 @@ fn run_action(app: &Arc<App>, action: &str, msg_id: Option<i64>) {
             }
             Err(e) => {
                 app.tg
-                    .present(msg_id, &error_card("Usage Failed", &e), Some(kb_main()));
+                    .present(msg_id, &error_card("Usage Failed", &e), Some(kb_main(!app.fleet.is_empty())));
             }
         },
         "today" => match app.today_text() {
@@ -1004,7 +1193,7 @@ fn run_action(app: &Arc<App>, action: &str, msg_id: Option<i64>) {
             }
             Err(e) => {
                 app.tg
-                    .present(msg_id, &error_card("Today Failed", &e), Some(kb_main()));
+                    .present(msg_id, &error_card("Today Failed", &e), Some(kb_main(!app.fleet.is_empty())));
             }
         },
         "breakdown" => match app.breakdown_text() {
@@ -1013,7 +1202,7 @@ fn run_action(app: &Arc<App>, action: &str, msg_id: Option<i64>) {
             }
             Err(e) => {
                 app.tg
-                    .present(msg_id, &error_card("Breakdown Failed", &e), Some(kb_main()));
+                    .present(msg_id, &error_card("Breakdown Failed", &e), Some(kb_main(!app.fleet.is_empty())));
             }
         },
         "keys" => match app.keys_text() {
@@ -1022,11 +1211,35 @@ fn run_action(app: &Arc<App>, action: &str, msg_id: Option<i64>) {
             }
             Err(e) => {
                 app.tg
-                    .present(msg_id, &error_card("Keys Failed", &e), Some(kb_main()));
+                    .present(msg_id, &error_card("Keys Failed", &e), Some(kb_main(!app.fleet.is_empty())));
             }
         },
         "targets" => {
             app.tg.present(msg_id, &app.targets_text(), Some(kb_back()));
+        }
+        "instabox" | "ib" => {
+            let (txt, kb) = app.instabox_fleet_list(None);
+            app.tg.present(msg_id, &txt, Some(kb));
+        }
+        act if act.starts_with("ib_m_") => {
+            let idx = act.trim_start_matches("ib_m_").parse::<usize>().unwrap_or(0);
+            let (txt, kb) = app.instabox_detail(idx, None);
+            app.tg.present(msg_id, &txt, Some(kb));
+        }
+        act if act.starts_with("ib_start_") => {
+            let idx = act.trim_start_matches("ib_start_").parse::<usize>().unwrap_or(0);
+            let (txt, kb) = app.instabox_fleet_control(idx, "start");
+            app.tg.present(msg_id, &txt, Some(kb));
+        }
+        act if act.starts_with("ib_suspend_") => {
+            let idx = act.trim_start_matches("ib_suspend_").parse::<usize>().unwrap_or(0);
+            let (txt, kb) = app.instabox_fleet_control(idx, "suspend");
+            app.tg.present(msg_id, &txt, Some(kb));
+        }
+        act if act.starts_with("ib_logs_") => {
+            let idx = act.trim_start_matches("ib_logs_").parse::<usize>().unwrap_or(0);
+            let (txt, kb) = app.instabox_view_logs(idx);
+            app.tg.present(msg_id, &txt, Some(kb));
         }
         "budget" => match app.budget_text() {
             Ok(txt) => {
@@ -1034,17 +1247,17 @@ fn run_action(app: &Arc<App>, action: &str, msg_id: Option<i64>) {
             }
             Err(e) => {
                 app.tg
-                    .present(msg_id, &error_card("Budget Failed", &e), Some(kb_main()));
+                    .present(msg_id, &error_card("Budget Failed", &e), Some(kb_main(!app.fleet.is_empty())));
             }
         },
         "cancel" => {
             app.pending_budget.lock().unwrap().take();
-            app.tg.present(msg_id, &app.dashboard_text(), Some(kb_main()));
+            app.tg.present(msg_id, &app.dashboard_text(), Some(kb_main(!app.fleet.is_empty())));
         }
         "confirm" => {
             let pending = app.pending_budget.lock().unwrap().take();
             let Some(p) = pending else {
-                app.tg.present(msg_id, &app.dashboard_text(), Some(kb_main()));
+                app.tg.present(msg_id, &app.dashboard_text(), Some(kb_main(!app.fleet.is_empty())));
                 return;
             };
             match app
@@ -1071,16 +1284,16 @@ fn run_action(app: &Arc<App>, action: &str, msg_id: Option<i64>) {
                         format!("_{}_", stamp_wib()),
                     ]
                     .join("\n");
-                    app.tg.present(msg_id, &card, Some(kb_main()));
+                    app.tg.present(msg_id, &card, Some(kb_main(!app.fleet.is_empty())));
                 }
                 Err(e) => {
                     app.tg
-                        .present(msg_id, &error_card("Apply Budget Failed", &e), Some(kb_main()));
+                        .present(msg_id, &error_card("Apply Budget Failed", &e), Some(kb_main(!app.fleet.is_empty())));
                 }
             }
         }
         _ => {
-            app.tg.present(msg_id, &app.dashboard_text(), Some(kb_main()));
+            app.tg.present(msg_id, &app.dashboard_text(), Some(kb_main(!app.fleet.is_empty())));
         }
     }
 }
@@ -1154,6 +1367,14 @@ fn handle_message(app: &Arc<App>, msg: &Value) {
             }
         }
     } else if let Some(sub) = cmd.strip_prefix('/') {
+        if sub == "instabox" || sub == "ib" {
+            if let Ok(n) = arg.parse::<usize>() {
+                if n >= 1 && n <= app.fleet.accounts.len() {
+                    run_action(app, &format!("ib_m_{}", n - 1), None);
+                    return;
+                }
+            }
+        }
         run_action(app, sub, None);
     } else {
         run_action(app, "menu", None);
@@ -1196,8 +1417,9 @@ fn main() {
 
     let app = App::new(cfg);
     log_info(&format!(
-        "PX-Monitor v{VERSION} (Rust) started | inferhub={} | targets={}",
+        "PX-Monitor v{VERSION} (Rust) started | inferhub={} | instabox_fleet={} | targets={}",
         app.cfg.has_inferhub(),
+        app.fleet.accounts.len(),
         app.cfg.targets.len()
     ));
 
@@ -1211,10 +1433,11 @@ fn main() {
         ("setbudget", "Update default discount"),
         ("keys", "Registered API keys"),
         ("targets", "Probe global HTTP endpoints"),
+        ("instabox", "InstaBox fleet status & power"),
         ("check", "Run live check now"),
         ("help", "Help & dashboard"),
     ]);
-    app.tg.send(&app.dashboard_text(), Some(kb_main()));
+    app.tg.send(&app.dashboard_text(), Some(kb_main(!app.fleet.is_empty())));
 
     // Non-blocking background periodic checker
     let bg = Arc::clone(&app);
