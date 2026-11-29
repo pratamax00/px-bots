@@ -1,5 +1,5 @@
 mod instabox;
-use instabox::{control_machine, fetch_logs, fetch_machine_summary, Fleet};
+use instabox::{control_machine, fetch_logs, fetch_machine_summary, Fleet, MachineSummary};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -255,28 +255,6 @@ impl App {
         }
     }
 
-    fn ib_summary_badge(&self) -> String {
-        if self.fleet.is_empty() {
-            return "⏸️ Disabled".to_string();
-        }
-        let total = self.fleet.accounts.len();
-        let mut running = 0usize;
-        let mut suspended = 0usize;
-        for i in 0..total {
-            match fetch_machine_summary(&self.http, &self.fleet, i) {
-                Ok(m) => {
-                    if m.state == "running" {
-                        running += 1;
-                    } else {
-                        suspended += 1;
-                    }
-                }
-                Err(_) => {}
-            }
-        }
-        hl(&format!("🟢 {running} run · ⏸️ {suspended} susp · {total} total"))
-    }
-
     fn instabox_fleet_list(&self, notice: Option<&str>) -> (String, Value) {
         if self.fleet.is_empty() {
             let card = format!(
@@ -287,21 +265,33 @@ impl App {
             return (card, kb_back());
         }
 
+        // Ambil semua mesin PARALEL — 12 akun berurutan butuh ~10s, paralel ~1s.
+        let n = self.fleet.accounts.len();
+        let summaries: Vec<Option<MachineSummary>> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..n)
+                .map(|i| {
+                    let http = &self.http;
+                    let fleet = &self.fleet;
+                    s.spawn(move || fetch_machine_summary(http, fleet, i).ok())
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap_or(None)).collect()
+        });
+
         let mut rows_data = Vec::new();
         let mut btns = Vec::new();
 
-        for i in 0..self.fleet.accounts.len() {
-            let sum_res = fetch_machine_summary(&self.http, &self.fleet, i);
-            let (status_icon, name, state_desc) = match sum_res {
-                Ok(m) => {
+        for i in 0..n {
+            let (status_icon, name, state_desc) = match &summaries[i] {
+                Some(m) => {
                     let icon = if m.state == "running" {
                         if m.ready { "🟢" } else { "🟡" }
                     } else {
                         "⏸️"
                     };
-                    (icon, m.name, format!("{icon} {}", m.state))
+                    (icon, m.name.clone(), format!("{icon} {}", m.state))
                 }
-                Err(_) => ("❌", "error".into(), "❌ err".into()),
+                None => ("❌", "error".to_string(), "❌ err".to_string()),
             };
             let acc = &self.fleet.accounts[i];
             let short_email = acc.email.split('@').next().unwrap_or(&acc.email);
@@ -469,9 +459,6 @@ impl App {
             ("InferHub", ih_summary),
             ("Targets", targets_summary),
         ];
-        if !self.fleet.is_empty() {
-            grid_rows.push(("InstaBox", self.ib_summary_badge()));
-        }
         grid_rows.push(("Interval", hl(&format!("{}s", self.cfg.poll_seconds))));
         grid_rows.push((
             "Threshold",

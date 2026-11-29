@@ -86,6 +86,7 @@ impl Fleet {
     }
 }
 
+#[derive(Clone)]
 pub struct MachineSummary {
     pub index: usize,
     pub email: String,
