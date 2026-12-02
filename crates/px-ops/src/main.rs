@@ -1,3 +1,4 @@
+mod models;
 mod sys;
 
 use serde::{Deserialize, Serialize};
@@ -1274,49 +1275,116 @@ impl App {
         self.deliver(surf, msg_id, "sessions-bulk-mode", &md, kb);
     }
 
+    /// Bulk fase 1 — provider dulu, sama seperti picker per-sesi.
     fn render_sessions_bulk_model(&self, surf: Surface, msg_id: Option<i64>) {
-        let dd = self.cfg.router_data_dir.as_deref();
-        let models: Vec<String> = match router_get(&self.cfg.router_base_url, &self.cfg.router_api_key, dd, "/v1/models", 10) {
-            Ok(v) => extract_router_list(&v)
-                .into_iter()
-                .filter_map(|m| m.get("id").and_then(Value::as_str).map(ToString::to_string))
-                .take(14)
-                .collect(),
-            Err(_) => Vec::new(),
-        };
-        {
-            let mut st = self.state.lock().unwrap();
-            st.model_choices = models.clone();
-            self.persist(&st);
-        }
-        let list_md = if models.is_empty() {
-            "_No models returned by 9Router `/v1/models`._".to_string()
-        } else {
-            let mrows: Vec<Vec<String>> = models
-                .iter()
-                .enumerate()
-                .map(|(mi, m)| {
-                    vec![
-                        format!("#{}", mi + 1),
-                        tg_cb_button_styled(&truncate_str(m, 34), &format!("ses:bmodelset:{mi}"), "link"),
-                    ]
-                })
-                .collect();
-            table_markdown(&["#", "Model (Apply to All)"], &mrows)
-        };
+        let catalog = self.model_catalog();
         let clear_pill = tg_button_row(&[tg_cb_button_styled(
             "🧹 Clear Model Override (All)",
             "ses:bmodelclr",
             "danger",
         )]);
-        let md = format!("**🤖 Bulk Model Override**\n\n{list_md}\n\n{clear_pill}");
-        let kb = json!({
-            "inline_keyboard": [[
-                button("↩ Sessions", "menu:sessions", "primary"),
-                button("🏠 Home", "menu:dashboard", "primary"),
-            ]]
-        });
-        self.deliver(surf, msg_id, "sessions-bulk-model", &md, kb);
+        if catalog.groups.is_empty() {
+            let why = catalog
+                .error
+                .map(|e| format!("\n\n_{}_", md_text(&e)))
+                .unwrap_or_default();
+            let md = format!("**🤖 Bulk Model Override**\n\n_No active provider with LLM models in 9Router._{why}\n\n{clear_pill}");
+            let kb = json!({
+                "inline_keyboard": [[
+                    button("↩ Sessions", "menu:sessions", "primary"),
+                    button("🏠 Home", "menu:dashboard", "primary"),
+                ]]
+            });
+            self.deliver(surf, msg_id, "sessions-bulk-model", &md, kb);
+            return;
+        }
+        let buttons: Vec<Value> = catalog
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(gi, g)| {
+                button(
+                    &models::provider_button(g),
+                    &format!("ses:bmprov:{gi}:0"),
+                    "danger",
+                )
+            })
+            .collect();
+        let md = format!(
+            "**🤖 Bulk Model Override**\n\n{} models from **{}** active providers · applies to **all** sessions.\n\nPick a **provider** first.\n\n{clear_pill}",
+            catalog.total,
+            catalog.groups.len()
+        );
+        let mut rows_kb: Vec<Vec<Value>> = buttons.chunks(2).map(|c| c.to_vec()).collect();
+        rows_kb.push(vec![
+            button("↩ Sessions", "menu:sessions", "primary"),
+            button("🏠 Home", "menu:dashboard", "primary"),
+        ]);
+        self.deliver(surf, msg_id, "sessions-bulk-model", &md, json!({ "inline_keyboard": rows_kb }));
+    }
+
+    /// Bulk fase 2 — model provider itu, 8 per halaman.
+    fn render_sessions_bulk_model_list(
+        &self,
+        surf: Surface,
+        msg_id: Option<i64>,
+        group_idx: usize,
+        page: usize,
+    ) {
+        let catalog = self.model_catalog();
+        let Some(group) = catalog.group(group_idx) else {
+            return self.render_sessions_bulk_model(surf, msg_id);
+        };
+        let page_size = 8usize;
+        let pages = group.models.len().div_ceil(page_size).max(1);
+        let page = page.min(pages - 1);
+        let slice = &group.models[page * page_size..((page + 1) * page_size).min(group.models.len())];
+        {
+            let mut st = self.state.lock().unwrap();
+            st.model_choices = group.models.clone();
+            self.persist(&st);
+        }
+        let mut buttons: Vec<Value> = Vec::new();
+        for (i, m) in slice.iter().enumerate() {
+            let mi = page * page_size + i;
+            let local = m.strip_prefix(&format!("{}/", group.id)).unwrap_or(m);
+            buttons.push(button(
+                &truncate_str(local, 24),
+                &format!("ses:bmodelset:{mi}"),
+                "danger",
+            ));
+        }
+        let mut rows_kb: Vec<Vec<Value>> = buttons.chunks(2).map(|c| c.to_vec()).collect();
+        let mut nav: Vec<Value> = Vec::new();
+        if page > 0 {
+            nav.push(button(
+                "← Prev",
+                &format!("ses:bmprov:{group_idx}:{}", page - 1),
+                "primary",
+            ));
+        }
+        if page + 1 < pages {
+            nav.push(button(
+                &format!("Next → {}/{}", page + 2, pages),
+                &format!("ses:bmprov:{group_idx}:{}", page + 1),
+                "primary",
+            ));
+        }
+        if !nav.is_empty() {
+            rows_kb.push(nav);
+        }
+        rows_kb.push(vec![
+            button("← Provider", "ses:bmodel", "primary"),
+            button("🏠 Home", "menu:dashboard", "primary"),
+        ]);
+        let md = format!(
+            "**🤖 Bulk · {} · model**\n\n_{} models · page {}/{}_",
+            md_text(&group.name),
+            group.models.len(),
+            page + 1,
+            pages
+        );
+        self.deliver(surf, msg_id, "sessions-bulk-model", &md, json!({ "inline_keyboard": rows_kb }));
     }
 
     fn render_sessions_bulk_compress(&self, surf: Surface, msg_id: Option<i64>) {
@@ -1393,51 +1461,129 @@ impl App {
         self.deliver(surf, msg_id, "session-detail", &md, kb);
     }
 
+    /// Katalog model aktif (provider enabled saja), dipakai picker per-sesi
+    /// maupun bulk. Logika sama dengan `/9r` dan picker VBreak.
+    fn model_catalog(&self) -> models::ModelCatalog {
+        models::collect_enabled_models(
+            &self.cfg.router_base_url,
+            &self.cfg.router_api_key,
+            self.cfg.router_data_dir.as_deref(),
+        )
+    }
+
+    /// Fase 1 — pilih provider dulu (bukan daftar model campur).
     fn render_session_model_picker(&self, surf: Surface, msg_id: Option<i64>, idx: usize) {
-        let dd = self.cfg.router_data_dir.as_deref();
-        let models: Vec<String> = match router_get(&self.cfg.router_base_url, &self.cfg.router_api_key, dd, "/v1/models", 10) {
-            Ok(v) => extract_router_list(&v)
-                .into_iter()
-                .filter_map(|m| m.get("id").and_then(Value::as_str).map(ToString::to_string))
-                .take(12)
-                .collect(),
-            Err(_) => Vec::new(),
-        };
-        {
-            let mut st = self.state.lock().unwrap();
-            st.model_choices = models.clone();
-            self.persist(&st);
+        let catalog = self.model_catalog();
+        if catalog.groups.is_empty() {
+            let why = catalog
+                .error
+                .map(|e| format!("\n\n_{}_", md_text(&e)))
+                .unwrap_or_default();
+            let md = format!("**🤖 Select Model Override**\n\n_No active provider with LLM models in 9Router._{why}");
+            let kb = json!({
+                "inline_keyboard": [[
+                    button("↩ Back", &format!("ses:open:{idx}"), "primary"),
+                    button("🏠 Home", "menu:dashboard", "primary"),
+                ]]
+            });
+            self.deliver(surf, msg_id, "model-picker", &md, kb);
+            return;
         }
-        let list_md = if models.is_empty() {
-            "_No models returned by 9Router `/v1/models`._".to_string()
-        } else {
-            let mrows: Vec<Vec<String>> = models
-                .iter()
-                .enumerate()
-                .map(|(mi, m)| {
-                    vec![
-                        format!("#{}", mi + 1),
-                        tg_cb_button_styled(&truncate_str(m, 34), &format!("ses:setmod:{idx}:{mi}"), "link"),
-                    ]
-                })
-                .collect();
-            table_markdown(&["#", "Model"], &mrows)
-        };
+        let mut buttons: Vec<Value> = Vec::new();
+        for (gi, g) in catalog.groups.iter().enumerate() {
+            buttons.push(button(
+                &models::provider_button(g),
+                &format!("ses:mprov:{idx}:{gi}:0"),
+                "primary",
+            ));
+        }
         let clear_pill = tg_button_row(&[tg_cb_button_styled(
             "🧹 Clear Model Override",
             &format!("ses:clearmod:{idx}"),
             "danger",
         )]);
         let md = format!(
-            "**🤖 Select Model Override**\n\n{list_md}\n\n{clear_pill}"
+            "**🤖 Select Model Override**\n\n{} models from **{}** active providers.\n\nPick a **provider** first.\n\n{clear_pill}",
+            catalog.total,
+            catalog.groups.len()
         );
-        let kb = json!({
-            "inline_keyboard": [[
-                button("↩ Back", &format!("ses:open:{idx}"), "primary"),
-                button("🏠 Home", "menu:dashboard", "primary"),
-            ]]
-        });
-        self.deliver(surf, msg_id, "model-picker", &md, kb);
+        let mut rows_kb: Vec<Vec<Value>> = buttons.chunks(2).map(|c| c.to_vec()).collect();
+        rows_kb.push(vec![
+            button("↩ Back", &format!("ses:open:{idx}"), "primary"),
+            button("🏠 Home", "menu:dashboard", "primary"),
+        ]);
+        self.deliver(surf, msg_id, "model-picker", &md, json!({ "inline_keyboard": rows_kb }));
+    }
+
+    /// Fase 2 — model milik satu provider, 8 per halaman.
+    fn render_session_model_list(
+        &self,
+        surf: Surface,
+        msg_id: Option<i64>,
+        idx: usize,
+        group_idx: usize,
+        page: usize,
+    ) {
+        let catalog = self.model_catalog();
+        let Some(group) = catalog.group(group_idx) else {
+            return self.render_session_model_picker(surf, msg_id, idx);
+        };
+        let page_size = 8usize;
+        let pages = group.models.len().div_ceil(page_size).max(1);
+        let page = page.min(pages - 1);
+        let slice = &group.models[page * page_size..((page + 1) * page_size).min(group.models.len())];
+
+        // Token model bergantung halaman: simpan irisan yang tampil saja.
+        let (offset, choices) = {
+            let mut st = self.state.lock().unwrap();
+            st.model_choices = group.models.clone();
+            self.persist(&st);
+            (page * page_size, slice.to_vec())
+        };
+        let _ = offset;
+
+        let mut buttons: Vec<Value> = Vec::new();
+        for (i, m) in choices.iter().enumerate() {
+            let mi = page * page_size + i;
+            let local = m.strip_prefix(&format!("{}/", group.id)).unwrap_or(m);
+            buttons.push(button(
+                &truncate_str(local, 28),
+                &format!("ses:setmod:{idx}:{mi}"),
+                "primary",
+            ));
+        }
+        let mut rows_kb: Vec<Vec<Value>> = buttons.chunks(2).map(|c| c.to_vec()).collect();
+        let mut nav: Vec<Value> = Vec::new();
+        if page > 0 {
+            nav.push(button(
+                "← Prev",
+                &format!("ses:mprov:{idx}:{group_idx}:{}", page - 1),
+                "primary",
+            ));
+        }
+        if page + 1 < pages {
+            nav.push(button(
+                &format!("Next → {}/{}", page + 2, pages),
+                &format!("ses:mprov:{idx}:{group_idx}:{}", page + 1),
+                "primary",
+            ));
+        }
+        if !nav.is_empty() {
+            rows_kb.push(nav);
+        }
+        rows_kb.push(vec![
+            button("← Provider", &format!("ses:models:{idx}"), "primary"),
+            button("🏠 Home", "menu:dashboard", "primary"),
+        ]);
+        let md = format!(
+            "**🤖 {} · model**\n\n_{} of {} · page {}/{}_",
+            md_text(&group.name),
+            group.models.len(),
+            group.models.len(),
+            page + 1,
+            pages
+        );
+        self.deliver(surf, msg_id, "model-list", &md, json!({ "inline_keyboard": rows_kb }));
     }
 
     // ── Tools Panel ─────────────────────────────────────────────────────────
@@ -2426,6 +2572,24 @@ fn handle_callback(app: &Arc<App>, cb: &Value) {
                 if let Ok(idx) = idx_s.parse::<usize>() {
                     let a = Arc::clone(app);
                     thread::spawn(move || a.render_session_model_picker(surf, msg_id, idx));
+                }
+            }
+            ["mprov", idx_s, gi_s, page_s] => {
+                if let (Ok(idx), Ok(gi), Ok(page)) = (
+                    idx_s.parse::<usize>(),
+                    gi_s.parse::<usize>(),
+                    page_s.parse::<usize>(),
+                ) {
+                    let a = Arc::clone(app);
+                    thread::spawn(move || {
+                        a.render_session_model_list(surf, msg_id, idx, gi, page)
+                    });
+                }
+            }
+            ["bmprov", gi_s, page_s] => {
+                if let (Ok(gi), Ok(page)) = (gi_s.parse::<usize>(), page_s.parse::<usize>()) {
+                    let a = Arc::clone(app);
+                    thread::spawn(move || a.render_sessions_bulk_model_list(surf, msg_id, gi, page));
                 }
             }
             ["mode", idx_s, mode] => {
