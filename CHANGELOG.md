@@ -2,6 +2,17 @@
 
 All notable changes to **PX Bots** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased] - 2026-12-04
+
+### Added
+- **`tg-core`:** Added non-blocking `delete_message` / `delete_message_in` helpers (runs in a background thread so UI edits stay at 1x RTT).
+- **`px-monitor`:** Added InstaBox fleet monitoring dashboard, logs view, and VM power control (`Wake` / `Suspend`) without slowing down the main dashboard.
+- **`px-ops`:** Added 2-phase model picker sourced from active providers.
+
+### Changed
+- **`px-mail`, `px-notes`, `px-abuse`:** Interactive text-input wizards now delete the user's input message in parallel and edit the existing prompt card in-place instead of spawning new chat bubbles.
+- **Docs & Metadata:** Updated Telegram Bot API references across the monorepo and GitHub metadata to **Bot API 10.5**.
+
 ## [1.0.0] - 2026-11-21
 
 ### Added

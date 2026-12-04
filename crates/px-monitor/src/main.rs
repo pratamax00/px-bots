@@ -158,7 +158,12 @@ impl App {
         let tg = TgClient::new(cfg.tg_token.clone(), cfg.owner_id);
         let http = build_api_agent(20);
         let initial_state: BotState = load_json(&cfg.state_file);
-        let fleet = Fleet::load_from_vault("/home/pratamax/secrets/apps/instabox");
+        let vault_dir = env::var("INSTABOX_VAULT_DIR").unwrap_or_else(|_| {
+            env::var("HOME")
+                .map(|h| format!("{h}/secrets/apps/instabox"))
+                .unwrap_or_else(|_| "./secrets/instabox".to_string())
+        });
+        let fleet = Fleet::load_from_vault(&vault_dir);
         Arc::new(Self {
             cfg,
             tg,

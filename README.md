@@ -4,7 +4,7 @@ A Rust Cargo Workspace monorepo of ultra-lightweight, owner-only Telegram operat
 
 ## Architecture
 
-- **Shared Core (`crates/tg-core`):** Blocking HTTP via `ureq` + `rustls` (IPv4-first DNS resolver, zero-tokio), atomic offset persistence (`0600`), non-blocking `answerCallbackQuery` (1x RTT), rich-first `sendRichMessage` & in-place `editMessageText` with automatic HTML fallback, and Bot API 10.5 UI primitives (`==highlight==`, canonical `|:---|:---|` GFM tables, `<details>`, native `<tg-button>` URL/callback/copy pills, progress bars, WIB timestamps).
+- **Shared Core (`crates/tg-core`):** Blocking HTTP via `ureq` + `rustls` (IPv4-first DNS resolver, zero-tokio), atomic offset persistence (`0600`), non-blocking `answerCallbackQuery` & `deleteMessage` (1x RTT), rich-first `sendRichMessage` & in-place `editMessageText` with automatic HTML fallback, and Bot API 10.5 UI primitives (`==highlight==`, canonical `|:---|:---|` GFM tables, `<details>`, native `<tg-button>` URL/callback/copy pills, progress bars, WIB timestamps).
 - **Isolated Runtime:** The monorepo only unifies source code, `tg-core`, and CI builds. On the host server, each bot runs as an independent binary, process, `systemd --user` service, state file, and external `runtime.env`.
 - **Zero Toolchain on Server:** All tests and static musl builds run in GitHub Actions (`.github/workflows/release.yml`) and publish verified binaries with `.sha256` checksums to GitHub Releases.
 
@@ -13,11 +13,11 @@ A Rust Cargo Workspace monorepo of ultra-lightweight, owner-only Telegram operat
 | Binary | Status | Purpose | Docs |
 | :--- | :--- | :--- | :--- |
 | **`px-media`** | ✅ Active (`v1.2.2`) | Google Drive (`gdrive-dl`) & Pixeldrain media library downloader + Jellyfin scan | [docs/bots/px-media.md](docs/bots/px-media.md) |
-| **`px-monitor`** | ✅ Active (`v1.2.2`) | InferHub balance/usage/budget monitor + modular global HTTP target probes | [docs/bots/px-monitor.md](docs/bots/px-monitor.md) |
+| **`px-monitor`** | ✅ Active (`v1.2.2`) | InferHub balance/usage/budget monitor, global HTTP probes + InstaBox fleet & power control | [docs/bots/px-monitor.md](docs/bots/px-monitor.md) |
 | **`px-notes`** | ✅ Active (`v1.2.2`) | Local Markdown notes vault, bookmark browser, append editor, and full-text search | [docs/bots/px-notes.md](docs/bots/px-notes.md) |
 | **`px-mail`** | ✅ Active (`v1.2.2`) | Ephemeral & permanent TempMail operator with Cloudflare D1 sync, OTP & link pills | [docs/bots/px-mail.md](docs/bots/px-mail.md) |
 | **`px-abuse`** | ✅ Active (`v1.2.2`) | Account-factory operator, playbooks, pending CPA import, reprio, jobs, and audit log | [docs/bots/px-abuse.md](docs/bots/px-abuse.md) |
-| **`px-ops`** | ✅ Active (`v1.2.2`) | Host operations & breakglass console, apps toggle, services, backup, 9Router, alerts | [docs/bots/px-ops.md](docs/bots/px-ops.md) |
+| **`px-ops`** | ✅ Active (`v1.2.2`) | Host operations & breakglass console, apps toggle, services, backup, 9Router, 2-phase model picker, alerts | [docs/bots/px-ops.md](docs/bots/px-ops.md) |
 
 ## Quick Deploy
 
