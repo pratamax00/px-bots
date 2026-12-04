@@ -1,6 +1,6 @@
 # PX-Abuse
 
-Native Rust Telegram operator console for **Account-Factory (`af` CLI)** workflows, usable pool auditing, priority reordering, pending CPA import, proxy pool management, and monitored background generation jobs — built on `tg-core` for **Telegram Bot API 10.3+** (**Telegram-only**, ~3 MB RSS).
+Native Rust Telegram operator console for **Account-Factory (`af` CLI)** workflows, usable pool auditing, priority reordering, pending CPA import, proxy pool management, and monitored background generation jobs — built on `tg-core` for **Telegram Bot API 10.5** (**Telegram-only**, ~3 MB RSS).
 
 ## Features
 

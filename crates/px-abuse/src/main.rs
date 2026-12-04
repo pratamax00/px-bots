@@ -211,6 +211,8 @@ struct SessionState {
     #[serde(default)]
     awaiting: Option<String>,
     #[serde(default)]
+    awaiting_msg_id: Option<i64>,
+    #[serde(default)]
     pending_items: Vec<PendingCpaItem>,
     #[serde(default)]
     selected_emails: HashSet<String>,
@@ -2817,21 +2819,25 @@ fn handle_callback(app: &Arc<App>, cb: &Value) {
                     "gt" => "custom_target",
                     _ => "custom_rounds",
                 };
-                {
-                    let mut st = app.state.lock().unwrap();
-                    st.session.awaiting = Some(field.to_string());
-                    st.session.screen = "await_custom".to_string();
-                    app.persist(&st);
-                }
                 let md = format!(
                     "**✏️ Custom Input**\n\n{}\n\nSend a positive integer in chat, or cancel.",
                     field_grid(&[("Field", field.trim_start_matches("custom_").to_string())])
                 );
-                app.tg.present(
-                    msg_id,
-                    &md,
-                    Some(json!({"inline_keyboard": [[button("❌ Cancel", "gset:backparams", "danger")]]})),
-                );
+                let mid = app
+                    .tg
+                    .present(
+                        msg_id,
+                        &md,
+                        Some(json!({"inline_keyboard": [[button("❌ Cancel", "gset:backparams", "danger")]]})),
+                    )
+                    .or(msg_id);
+                {
+                    let mut st = app.state.lock().unwrap();
+                    st.session.awaiting = Some(field.to_string());
+                    st.session.awaiting_msg_id = mid;
+                    st.session.screen = "await_custom".to_string();
+                    app.persist(&st);
+                }
                 return;
             }
             {
@@ -3275,13 +3281,21 @@ fn handle_message(app: &Arc<App>, msg: &Value) {
     }
 
     if !text.starts_with('/') {
-        let awaiting = app.state.lock().unwrap().session.awaiting.clone();
+        let user_msg_id = msg.get("message_id").and_then(Value::as_i64);
+        let (awaiting, awaiting_msg_id) = {
+            let st = app.state.lock().unwrap();
+            (st.session.awaiting.clone(), st.session.awaiting_msg_id)
+        };
         if let Some(field) = awaiting {
+            if let Some(uid) = user_msg_id {
+                app.tg.delete_message_in(chat_id, uid);
+            }
             match text.parse::<u32>() {
                 Ok(n) if n > 0 => {
                     {
                         let mut st = app.state.lock().unwrap();
                         st.session.awaiting = None;
+                        st.session.awaiting_msg_id = None;
                         match field.as_str() {
                             "custom_workers" => st.session.params.workers = n.clamp(1, 24),
                             "custom_target" => st.session.params.target = n.clamp(1, 200),
@@ -3290,13 +3304,20 @@ fn handle_message(app: &Arc<App>, msg: &Value) {
                         }
                         app.persist(&st);
                     }
-                    app.render_gen_params(None);
+                    app.render_gen_params(awaiting_msg_id);
                 }
                 _ => {
-                    app.tg.send(
-                        "**❌ Invalid Number**\n\nEnter a positive integer, or tap Cancel.",
-                        Some(json!({"inline_keyboard": [[button("❌ Cancel", "gset:backparams", "danger")]]})),
-                    );
+                    let mid = app
+                        .tg
+                        .present(
+                            awaiting_msg_id,
+                            "**❌ Invalid Number**\n\nEnter a positive integer, or tap Cancel.",
+                            Some(json!({"inline_keyboard": [[button("❌ Cancel", "gset:backparams", "danger")]]})),
+                        )
+                        .or(awaiting_msg_id);
+                    let mut st = app.state.lock().unwrap();
+                    st.session.awaiting_msg_id = mid;
+                    app.persist(&st);
                 }
             }
             return;

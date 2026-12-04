@@ -1,6 +1,6 @@
 # PX-Notes
 
-An owner-only Telegram Markdown vault manager, bookmark browser, and full-text search bot built on `tg-core` (Telegram-only, Bot API 10.3+).
+An owner-only Telegram Markdown vault manager, bookmark browser, and full-text search bot built on `tg-core` (Telegram-only, Bot API 10.5).
 
 ## Key Features
 

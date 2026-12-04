@@ -28,7 +28,7 @@ pub fn md_text(value: &str) -> String {
     out.trim().to_string()
 }
 
-/// Bot API 10.3+ inline highlight (`==text==`).
+/// Bot API 10.5 inline highlight (`==text==`).
 pub fn hl(text: &str) -> String {
     format!("=={text}==")
 }
@@ -95,7 +95,7 @@ pub fn tg_cb_button(label: &str, data: &str) -> String {
     tg_cb_button_styled(label, data, "")
 }
 
-/// Native in-bubble callback pill button with optional Bot API 10.3+ style
+/// Native in-bubble callback pill button with optional Bot API 10.5 style
 /// (`primary`, `success`, `danger`, `link`, or `""`).
 pub fn tg_cb_button_styled(label: &str, data: &str, style: &str) -> String {
     let attr = if matches!(style, "primary" | "success" | "danger" | "link") {

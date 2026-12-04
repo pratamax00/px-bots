@@ -1,6 +1,6 @@
 # PX-Ops
 
-Native Rust Telegram host operations and breakglass console built on `tg-core` for **Telegram Bot API 10.3+** (**Telegram-only**, ~3 MB RSS).
+Native Rust Telegram host operations and breakglass console built on `tg-core` for **Telegram Bot API 10.5** (**Telegram-only**, ~3 MB RSS).
 
 ## Features
 

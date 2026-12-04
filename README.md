@@ -1,10 +1,10 @@
 # PX Bots
 
-A Rust Cargo Workspace monorepo of ultra-lightweight, owner-only Telegram operator bots (**Telegram-only**, static `x86_64-unknown-linux-musl` binaries, **~2–5 MB RSS** per bot) built for **Telegram Bot API 10.3+**.
+A Rust Cargo Workspace monorepo of ultra-lightweight, owner-only Telegram operator bots (**Telegram-only**, static `x86_64-unknown-linux-musl` binaries, **~2–5 MB RSS** per bot) built for **Telegram Bot API 10.5**.
 
 ## Architecture
 
-- **Shared Core (`crates/tg-core`):** Blocking HTTP via `ureq` + `rustls` (IPv4-first DNS resolver, zero-tokio), atomic offset persistence (`0600`), non-blocking `answerCallbackQuery` (1x RTT), rich-first `sendRichMessage` & in-place `editMessageText` with automatic HTML fallback, and Bot API 10.3+ UI primitives (`==highlight==`, canonical `|:---|:---|` GFM tables, `<details>`, native `<tg-button>` URL/callback/copy pills, progress bars, WIB timestamps).
+- **Shared Core (`crates/tg-core`):** Blocking HTTP via `ureq` + `rustls` (IPv4-first DNS resolver, zero-tokio), atomic offset persistence (`0600`), non-blocking `answerCallbackQuery` (1x RTT), rich-first `sendRichMessage` & in-place `editMessageText` with automatic HTML fallback, and Bot API 10.5 UI primitives (`==highlight==`, canonical `|:---|:---|` GFM tables, `<details>`, native `<tg-button>` URL/callback/copy pills, progress bars, WIB timestamps).
 - **Isolated Runtime:** The monorepo only unifies source code, `tg-core`, and CI builds. On the host server, each bot runs as an independent binary, process, `systemd --user` service, state file, and external `runtime.env`.
 - **Zero Toolchain on Server:** All tests and static musl builds run in GitHub Actions (`.github/workflows/release.yml`) and publish verified binaries with `.sha256` checksums to GitHub Releases.
 

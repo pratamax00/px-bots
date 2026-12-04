@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Canonical Telegram Bot API 10.3+ client (rich-first, in-place edit, non-blocking ack).
+/// Canonical Telegram Bot API 10.5 client (rich-first, in-place edit, non-blocking ack).
 ///
 /// Uses two dedicated HTTP agents:
 /// - `poll_agent`: keeps 1 warm connection for `getUpdates` (active every 25s, never NAT-idle).

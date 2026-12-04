@@ -80,6 +80,8 @@ struct BotState {
     offset: i64,
     #[serde(default)]
     draft: Option<Draft>,
+    #[serde(default)]
+    prompt_msg_id: Option<i64>,
 }
 
 // ── app context ─────────────────────────────────────────────────────────────
@@ -114,6 +116,16 @@ impl App {
     fn set_draft(&self, draft: Option<Draft>) {
         let mut st = self.state.lock().unwrap();
         st.draft = draft;
+        if st.draft.is_none() {
+            st.prompt_msg_id = None;
+        }
+        self.persist_state(&st);
+    }
+
+    fn set_draft_prompt(&self, draft: Draft, msg_id: Option<i64>) {
+        let mut st = self.state.lock().unwrap();
+        st.draft = Some(draft);
+        st.prompt_msg_id = msg_id;
         self.persist_state(&st);
     }
 
@@ -132,7 +144,7 @@ impl App {
         self.refs.lock().unwrap().get(key).cloned()
     }
 
-    // ── renderers (Bot API 10.3+) ───────────────────────────────────────────
+    // ── renderers (Bot API 10.5) ───────────────────────────────────────────
     fn home_text(&self) -> String {
         let stats = self.vault.stats();
         let recent = {
@@ -390,7 +402,6 @@ impl App {
     }
 
     fn show_search_prompt(&self, msg_id: Option<i64>) {
-        self.set_draft(Some(Draft::Search));
         let card = [
             format!("**🔎 PX-Notes · Search** · {}", hl("Waiting for query")),
             String::new(),
@@ -402,7 +413,8 @@ impl App {
             "Send your search keyword as a message.".to_string(),
         ]
         .join("\n");
-        self.tg.present(msg_id, &card, Some(kb_cancel()));
+        let mid = self.tg.present(msg_id, &card, Some(kb_cancel())).or(msg_id);
+        self.set_draft_prompt(Draft::Search, mid);
     }
 
     fn do_search(&self, query: &str, msg_id: Option<i64>) {
@@ -454,7 +466,6 @@ impl App {
     }
 
     fn show_note_path_prompt(&self, msg_id: Option<i64>) {
-        self.set_draft(Some(Draft::NotePath));
         let card = [
             format!("**➕ PX-Notes · New Note** · {}", hl("Step 1/2")),
             String::new(),
@@ -467,13 +478,11 @@ impl App {
             "Send the relative path for your new note.".to_string(),
         ]
         .join("\n");
-        self.tg.present(msg_id, &card, Some(kb_cancel()));
+        let mid = self.tg.present(msg_id, &card, Some(kb_cancel())).or(msg_id);
+        self.set_draft_prompt(Draft::NotePath, mid);
     }
 
     fn show_note_body_prompt(&self, path_rel: String, msg_id: Option<i64>) {
-        self.set_draft(Some(Draft::NoteBody {
-            path: path_rel.clone(),
-        }));
         let card = [
             format!("**➕ PX-Notes · Note Body** · {}", hl("Step 2/2")),
             String::new(),
@@ -491,13 +500,11 @@ impl App {
                 [button("❌ Cancel", "menu:home", "danger")],
             ]
         });
-        self.tg.present(msg_id, &card, Some(kb));
+        let mid = self.tg.present(msg_id, &card, Some(kb)).or(msg_id);
+        self.set_draft_prompt(Draft::NoteBody { path: path_rel }, mid);
     }
 
     fn show_append_prompt(&self, path_rel: String, msg_id: Option<i64>) {
-        self.set_draft(Some(Draft::NoteAppend {
-            path: path_rel.clone(),
-        }));
         let card = [
             format!("**✏️ PX-Notes · Append** · {}", hl("Waiting for text")),
             String::new(),
@@ -506,7 +513,8 @@ impl App {
             "Send the Markdown text to append to the end of this note.".to_string(),
         ]
         .join("\n");
-        self.tg.present(msg_id, &card, Some(kb_cancel()));
+        let mid = self.tg.present(msg_id, &card, Some(kb_cancel())).or(msg_id);
+        self.set_draft_prompt(Draft::NoteAppend { path: path_rel }, mid);
     }
 
     fn do_create_note(&self, path_rel: &str, body: Option<&str>, msg_id: Option<i64>) {
@@ -568,9 +576,6 @@ impl App {
     }
 
     fn show_link_name_prompt(&self, category: String, msg_id: Option<i64>) {
-        self.set_draft(Some(Draft::LinkName {
-            category: category.clone(),
-        }));
         let card = [
             format!("**🔗 PX-Notes · Bookmark Name** · {}", hl("Step 2/3")),
             String::new(),
@@ -585,14 +590,11 @@ impl App {
                 [button("❌ Cancel", "menu:home", "danger")],
             ]
         });
-        self.tg.present(msg_id, &card, Some(kb));
+        let mid = self.tg.present(msg_id, &card, Some(kb)).or(msg_id);
+        self.set_draft_prompt(Draft::LinkName { category }, mid);
     }
 
     fn show_link_url_prompt(&self, category: String, name: String, msg_id: Option<i64>) {
-        self.set_draft(Some(Draft::LinkUrl {
-            category: category.clone(),
-            name: name.clone(),
-        }));
         let card = [
             format!("**🔗 PX-Notes · Bookmark URL** · {}", hl("Step 3/3")),
             String::new(),
@@ -604,7 +606,8 @@ impl App {
             "Send the full URL (`https://…`).".to_string(),
         ]
         .join("\n");
-        self.tg.present(msg_id, &card, Some(kb_cancel()));
+        let mid = self.tg.present(msg_id, &card, Some(kb_cancel())).or(msg_id);
+        self.set_draft_prompt(Draft::LinkUrl { category, name }, mid);
     }
 
     fn do_append_link(&self, category: &str, name: &str, url: &str, msg_id: Option<i64>) {
@@ -845,31 +848,44 @@ fn handle_message(app: &Arc<App>, msg: &Value) {
     }
 
     // Check active wizard draft
-    let draft = { app.state.lock().unwrap().draft.clone() };
+    let user_msg_id = msg.get("message_id").and_then(Value::as_i64);
+    let (draft, prompt_msg_id) = {
+        let st = app.state.lock().unwrap();
+        (st.draft.clone(), st.prompt_msg_id)
+    };
     if let Some(d) = draft {
+        if let Some(uid) = user_msg_id {
+            app.tg.delete_message_in(chat_id, uid);
+        }
         match d {
-            Draft::Search => app.do_search(text, None),
+            Draft::Search => app.do_search(text, prompt_msg_id),
             Draft::NotePath => match app.vault.normalize_md_rel(text) {
-                Ok(rel) => app.show_note_body_prompt(rel, None),
+                Ok(rel) => app.show_note_body_prompt(rel, prompt_msg_id),
                 Err(e) => {
-                    app.tg.send(
-                        &error_card("Invalid Path", &format!("{e}. Send another path.")),
-                        Some(kb_cancel()),
-                    );
+                    let mid = app
+                        .tg
+                        .present(
+                            prompt_msg_id,
+                            &error_card("Invalid Path", &format!("{e}. Send another path.")),
+                            Some(kb_cancel()),
+                        )
+                        .or(prompt_msg_id);
+                    app.set_draft_prompt(Draft::NotePath, mid);
                 }
             },
-            Draft::NoteBody { path } => app.do_create_note(&path, Some(text), None),
+            Draft::NoteBody { path } => app.do_create_note(&path, Some(text), prompt_msg_id),
             Draft::NoteAppend { path } => match app.vault.append_note(&path, text) {
-                Ok(_) => app.show_file(&path, None),
+                Ok(_) => app.show_file(&path, prompt_msg_id),
                 Err(e) => {
                     app.set_draft(None);
-                    app.tg.send(&error_card("Append Failed", &e), Some(kb_back_notes()));
+                    app.tg
+                        .present(prompt_msg_id, &error_card("Append Failed", &e), Some(kb_back_notes()));
                 }
             },
             Draft::LinkName { category } => {
-                app.show_link_url_prompt(category, text.to_string(), None);
+                app.show_link_url_prompt(category, text.to_string(), prompt_msg_id);
             }
-            Draft::LinkUrl { category, name } => app.do_append_link(&category, &name, text, None),
+            Draft::LinkUrl { category, name } => app.do_append_link(&category, &name, text, prompt_msg_id),
         }
         return;
     }

@@ -1,6 +1,6 @@
 # PX-Mail
 
-An owner-only Telegram TempMail operator built on `tg-core` (Telegram-only, Bot API 10.3+) with Cloudflare Worker + D1 state synchronization.
+An owner-only Telegram TempMail operator built on `tg-core` (Telegram-only, Bot API 10.5) with Cloudflare Worker + D1 state synchronization.
 
 ## Key Features
 

@@ -434,7 +434,7 @@ impl App {
         summary
     }
 
-    // ── renderers (Bot API 10.3+) ───────────────────────────────────────────
+    // ── renderers (Bot API 10.5) ───────────────────────────────────────────
     fn home_text(&self, sync: &SyncSummary) -> String {
         let doc = self.store.lock().unwrap();
         let total = doc.mailboxes.len();

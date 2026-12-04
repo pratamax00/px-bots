@@ -418,7 +418,7 @@ impl App {
         }
     }
 
-    // ── Bot API 10.3+ renderers ─────────────────────────────────────────────
+    // ── Bot API 10.5 renderers ─────────────────────────────────────────────
     fn dashboard_text(&self) -> String {
         let ih_summary = if !self.cfg.has_inferhub() {
             "⏸️ Disabled".to_string()
