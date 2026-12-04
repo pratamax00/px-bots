@@ -316,6 +316,25 @@ impl TgClient {
         }
     }
 
+    /// Non-blocking best-effort delete in owner chat (runs in background to keep UI at 1x RTT).
+    pub fn delete_message(self: &Arc<Self>, message_id: i64) {
+        self.delete_message_in(self.owner_id, message_id);
+    }
+
+    /// Non-blocking best-effort delete in any chat (runs in background to keep UI at 1x RTT).
+    pub fn delete_message_in(self: &Arc<Self>, chat_id: i64, message_id: i64) {
+        let client = Arc::clone(self);
+        thread::spawn(move || {
+            let _ = client.call(
+                "deleteMessage",
+                json!({
+                    "chat_id": chat_id,
+                    "message_id": message_id,
+                }),
+            );
+        });
+    }
+
     /// Non-blocking callback acknowledgement to keep UI response at 1x RTT.
     pub fn ack(self: &Arc<Self>, cb_id: String, text: &str) {
         let client = Arc::clone(self);

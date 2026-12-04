@@ -126,9 +126,18 @@ struct MailboxesDoc {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 enum Draft {
-    CreateName { retention: String },
+    CreateName {
+        retention: String,
+        #[serde(default)]
+        prompt_msg_id: Option<i64>,
+    },
     CreateDomain { retention: String, local_part: String },
-    BulkCount { retention: String, domain: String },
+    BulkCount {
+        retention: String,
+        domain: String,
+        #[serde(default)]
+        prompt_msg_id: Option<i64>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -530,9 +539,6 @@ impl App {
 
     fn show_create_name(&self, retention: &str, msg_id: Option<i64>) {
         let ret = normalize_retention(retention).to_string();
-        self.set_draft(Some(Draft::CreateName {
-            retention: ret.clone(),
-        }));
         let card = [
             format!("**➕ PX-Mail · Local-Part** · {}", hl("Step 2/3")),
             String::new(),
@@ -550,7 +556,11 @@ impl App {
                 [button("❌ Cancel", "menu:home", "danger")],
             ]
         });
-        self.tg.present(msg_id, &card, Some(kb));
+        let mid = self.tg.present(msg_id, &card, Some(kb)).or(msg_id);
+        self.set_draft(Some(Draft::CreateName {
+            retention: ret,
+            prompt_msg_id: mid,
+        }));
     }
 
     fn show_create_domain(&self, retention: &str, local_part: String, msg_id: Option<i64>) {
@@ -723,10 +733,6 @@ impl App {
 
     fn show_bulk_count(&self, retention: &str, domain: &str, msg_id: Option<i64>) {
         let ret = normalize_retention(retention).to_string();
-        self.set_draft(Some(Draft::BulkCount {
-            retention: ret.clone(),
-            domain: domain.to_string(),
-        }));
         let card = [
             format!("**⚡ PX-Mail · Batch Size** · {}", hl("Step 3/3")),
             String::new(),
@@ -749,7 +755,12 @@ impl App {
                 [button("❌ Cancel", "menu:home", "danger")],
             ]
         });
-        self.tg.present(msg_id, &card, Some(kb));
+        let mid = self.tg.present(msg_id, &card, Some(kb)).or(msg_id);
+        self.set_draft(Some(Draft::BulkCount {
+            retention: ret,
+            domain: domain.to_string(),
+            prompt_msg_id: mid,
+        }));
     }
 
     fn do_bulk(&self, retention: &str, domain: &str, count: usize, msg_id: Option<i64>) {
@@ -1422,7 +1433,7 @@ fn handle_callback(app: &Arc<App>, cb: &Value) {
     } else if data == "create:skip" {
         app.tg.ack(cb_id, "");
         let ret = match app.state.lock().unwrap().draft.clone() {
-            Some(Draft::CreateName { retention }) => retention,
+            Some(Draft::CreateName { retention, .. }) => retention,
             _ => RETENTION_24H.to_string(),
         };
         app.show_create_domain(&ret, String::new(), msg_id);
@@ -1556,34 +1567,69 @@ fn handle_message(app: &Arc<App>, msg: &Value) {
         return;
     }
 
+    let user_msg_id = msg.get("message_id").and_then(Value::as_i64);
     let draft = { app.state.lock().unwrap().draft.clone() };
     if let Some(d) = draft {
         match d {
-            Draft::CreateName { retention } => match normalize_local_part(text) {
-                Ok(lp) => app.show_create_domain(&retention, lp, None),
-                Err(e) => {
-                    app.tg.send(
-                        &error_card("Invalid Name", &e),
-                        Some(json!({
-                            "inline_keyboard": [
-                                [button("⏭ Skip · Random Name", "create:skip", "success")],
-                                [button("❌ Cancel", "menu:home", "danger")],
-                            ]
-                        })),
-                    );
+            Draft::CreateName {
+                retention,
+                prompt_msg_id,
+            } => {
+                if let Some(uid) = user_msg_id {
+                    app.tg.delete_message_in(chat_id, uid);
                 }
-            },
-            Draft::BulkCount { retention, domain } => match text.parse::<usize>() {
-                Ok(n) if (1..=BULK_MAX).contains(&n) => {
-                    app.do_bulk(&retention, &domain, n, None);
+                match normalize_local_part(text) {
+                    Ok(lp) => app.show_create_domain(&retention, lp, prompt_msg_id),
+                    Err(e) => {
+                        let mid = app
+                            .tg
+                            .present(
+                                prompt_msg_id,
+                                &error_card("Invalid Name", &e),
+                                Some(json!({
+                                    "inline_keyboard": [
+                                        [button("⏭ Skip · Random Name", "create:skip", "success")],
+                                        [button("❌ Cancel", "menu:home", "danger")],
+                                    ]
+                                })),
+                            )
+                            .or(prompt_msg_id);
+                        app.set_draft(Some(Draft::CreateName {
+                            retention,
+                            prompt_msg_id: mid,
+                        }));
+                    }
                 }
-                _ => {
-                    app.tg.send(
-                        &error_card("Invalid Count", &format!("Enter a number between 1 and {BULK_MAX}.")),
-                        Some(kb_main()),
-                    );
+            }
+            Draft::BulkCount {
+                retention,
+                domain,
+                prompt_msg_id,
+            } => {
+                if let Some(uid) = user_msg_id {
+                    app.tg.delete_message_in(chat_id, uid);
                 }
-            },
+                match text.parse::<usize>() {
+                    Ok(n) if (1..=BULK_MAX).contains(&n) => {
+                        app.do_bulk(&retention, &domain, n, prompt_msg_id);
+                    }
+                    _ => {
+                        let mid = app
+                            .tg
+                            .present(
+                                prompt_msg_id,
+                                &error_card("Invalid Count", &format!("Enter a number between 1 and {BULK_MAX}.")),
+                                Some(kb_main()),
+                            )
+                            .or(prompt_msg_id);
+                        app.set_draft(Some(Draft::BulkCount {
+                            retention,
+                            domain,
+                            prompt_msg_id: mid,
+                        }));
+                    }
+                }
+            }
             Draft::CreateDomain { .. } => app.show_home(None, false),
         }
         return;
